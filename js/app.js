@@ -518,6 +518,7 @@ function viewProfil(v) {
       <label class="check" style="color:var(--txt);margin:0;border:0"><input type="checkbox" id="lck" ${S.settings.lockAudio ? 'checked' : ''}> 🔒 Bips écran verrouillé + minuteur sur l'écran de verrouillage</label>
       <p class="small muted" style="margin:2px 0 10px">Le minuteur est joué comme une piste audio : il continue téléphone verrouillé et s'affiche dans le lecteur de l'écran de verrouillage / Dynamic Island. ⚠️ Ça met en pause ta musique pendant les repos ; décoche si tu préfères garder ta musique.</p>
       <button class="btn block" id="testLock">🔔 Tester : bip dans 10 s (verrouille le téléphone)</button>
+      <p class="small muted" id="lockDiag" style="margin:8px 0 0">Vibration : non disponible sur iPhone (Apple l'interdit aux sites). Seul le bip est possible. Vérifie que le volume média n'est pas à zéro.</p>
     </div>
     <div class="card"><h3>📲 Installer comme une appli</h3>
       <p class="small" style="margin:6px 0 0"><b>iPhone</b> : ouvre le site dans <b>Safari</b> → bouton Partager <b>⎋</b> → <b>« Sur l'écran d'accueil »</b> → Ajouter. L'appli s'ouvre en plein écran, avec son icône, et marche sans réseau.</p>
@@ -545,8 +546,11 @@ function viewProfil(v) {
   $('#lck').onchange = e => { S.settings.lockAudio = e.target.checked; if (!e.target.checked) LockAudio.stop(); store(); };
   $('#testLock').onclick = () => {
     if (!S.settings.sound || !S.settings.lockAudio) { toast('Active les bips et l\'option écran verrouillé'); return; }
-    LockAudio.countdown(10, { title: '🔔 Test Ma Salle', artist: 'Bip dans 10 s' });
-    toast('Verrouille le téléphone, ça bipe dans 10 s');
+    const out = $('#lockDiag');
+    out.textContent = 'Lancement…';
+    LockAudio.countdown(10, { title: '🔔 Test Ma Salle', artist: 'Bip dans 10 s' }).then(ok => {
+      out.textContent = (ok ? '✅ ' : '❌ ') + LockAudio.diag() + ' · version audio v' + LockAudio.version + (ok ? ' → verrouille maintenant le téléphone, ça bipe dans 10 s' : '');
+    });
   };
   $('#gen').onclick = () => {
     if (p.days.length > 6) { toast('Choisis 6 jours maximum'); return; }

@@ -28,69 +28,95 @@ const Sound = (() => {
    verrouillage / la Dynamic Island affichent le lecteur avec le titre, une barre
    de progression et le temps restant. */
 const LockAudio = (() => {
-  const RATE = 5000;
-  let audio = null, url = null;
-  const api = { active: false };
+  // WAV 16 bits mono 8 kHz : format "classique" que iOS lit sans problème
+  // (la version précédente en 5 kHz / 8 bits était refusée par iOS).
+  const RATE = 8000;
+  let audio = null, url = null, lastErr = '', lastInfo = '';
+  const api = { active: false, version: 3 };
 
   function wav(total, events) {
-    const n = Math.ceil(total * RATE);
-    const buf = new Uint8Array(44 + n), dv = new DataView(buf.buffer);
+    const n = Math.ceil(total * RATE), bytes = n * 2;
+    const buf = new Uint8Array(44 + bytes), dv = new DataView(buf.buffer);
     const w = (o, s) => { for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i); };
-    w(0, 'RIFF'); dv.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt ');
+    w(0, 'RIFF'); dv.setUint32(4, 36 + bytes, true); w(8, 'WAVE'); w(12, 'fmt ');
     dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
-    dv.setUint32(24, RATE, true); dv.setUint32(28, RATE, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true);
-    w(36, 'data'); dv.setUint32(40, n, true);
-    buf.fill(128, 44);
+    dv.setUint32(24, RATE, true); dv.setUint32(28, RATE * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    w(36, 'data'); dv.setUint32(40, bytes, true);
+    // le silence = des zéros : rien à remplir
     for (const e of events) {
       const s = Math.max(0, Math.floor(e.t * RATE)), len = Math.floor(e.d * RATE);
       for (let i = 0; i < len && s + i < n; i++) {
-        const env = Math.min(1, i / 40, (len - i) / 250);
-        buf[44 + s + i] = 128 + Math.round(110 * env * Math.sin(2 * Math.PI * e.f * i / RATE));
+        const env = Math.min(1, i / 60, (len - i) / 400);
+        dv.setInt16(44 + (s + i) * 2, Math.round(26000 * env * Math.sin(2 * Math.PI * e.f * i / RATE)), true);
       }
     }
     return new Blob([buf], { type: 'audio/wav' });
   }
-  const ticks = T => [3, 2, 1].filter(k => T - k > 0.2).map(k => ({ t: T - k, f: 660, d: 0.13 }));
-  const endB = T => [{ t: T, f: 880, d: 0.22 }, { t: T + 0.25, f: 1175, d: 0.45 }];
-  const goB = t => ({ t, f: 1046, d: 0.4 });
+  // Un "bip" = deux notes rapprochées, plus audibles qu'une seule
+  const bip = (t, f, d = 0.16) => [{ t, f, d }, { t: t + d + 0.05, f: f * 1.25, d }];
+  const ticks = T => [3, 2, 1].filter(k => T - k > 0.2).map(k => ({ t: T - k, f: 700, d: 0.14 }));
+  const endB = T => [...bip(T, 880, 0.2), ...bip(T + 0.55, 1175, 0.3)];
+  const goB = t => ({ t, f: 1046, d: 0.35 });
   const hhmm = sec => new Date(Date.now() + sec * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+  function ensureAudio() {
+    if (audio) return audio;
+    audio = new Audio();
+    audio.preload = 'auto';
+    audio.setAttribute('playsinline', '');
+    audio.setAttribute('webkit-playsinline', '');
+    audio.style.display = 'none';
+    document.body.appendChild(audio);
+    audio.addEventListener('ended', () => { api.active = false; setState('none'); });
+    audio.addEventListener('error', () => { lastErr = 'erreur de lecture (code ' + (audio.error && audio.error.code) + ')'; api.active = false; });
+    return audio;
+  }
+  const setState = s => { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; } catch (e) { } };
 
   function play(total, events, meta) {
     stop();
-    if (!S.settings.sound || !S.settings.lockAudio || total < 2) return;
-    url = URL.createObjectURL(wav(total + 0.8, events));
-    if (!audio) { audio = new Audio(); audio.setAttribute('playsinline', ''); }
-    audio.src = url;
+    lastErr = ''; lastInfo = '';
+    if (!S.settings.sound || !S.settings.lockAudio || total < 2) return Promise.resolve(false);
+    const dur = total + 1.4;
+    url = URL.createObjectURL(wav(dur, events));
+    const a = ensureAudio();
+    a.src = url;
+    a.volume = 1;
     api.active = true;
-    audio.onended = () => { api.active = false; };
-    audio.play().catch(() => { api.active = false; }); // refusé → on retombe sur les bips normaux
+    // Lecteur de l'écran de verrouillage : on renseigne tout AVANT de lancer la lecture
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: meta.title, artist: (meta.artist || '') + ' · fin à ' + hhmm(total), album: 'Ma Salle – Coach',
-          artwork: [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }],
+          artwork: [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }, { src: new URL('icon-192.png', location.href).href, sizes: '192x192', type: 'image/png' }],
         });
-        navigator.mediaSession.setPositionState({ duration: total + 0.8, playbackRate: 1, position: 0 });
       } catch (e) { }
     }
+    const p = a.play();
+    return Promise.resolve(p).then(() => {
+      lastInfo = 'lecture OK (' + Math.round(dur) + ' s)';
+      setState('playing');
+      try { if ('mediaSession' in navigator) navigator.mediaSession.setPositionState({ duration: dur, playbackRate: 1, position: 0 }); } catch (e) { }
+      return true;
+    }).catch(err => { api.active = false; lastErr = 'lecture refusée : ' + (err && err.name); return false; });
   }
   function stop() {
     api.active = false;
-    if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+    if (audio) { audio.pause(); audio.removeAttribute('src'); try { audio.load(); } catch (e) { } }
     if (url) { URL.revokeObjectURL(url); url = null; }
+    setState('none');
   }
-  // Compte à rebours simple : 3 bips puis bip de fin
   api.countdown = (sec, meta, startGo = false) => play(sec, [...(startGo ? [goB(0)] : []), ...ticks(sec), ...endB(sec)], meta);
-  // Suite de phases (intervalles, gainage côté 1 / côté 2, etc.)
   api.phases = (phases, meta) => {
     let t = 0; const ev = [];
     phases.forEach((p, i) => { if (p.go) ev.push(goB(t)); t += p.dur; if (i < phases.length - 1) ev.push(...ticks(t)); });
     ev.push(...ticks(t), ...endB(t));
-    play(t, ev, meta);
+    return play(t, ev, meta);
   };
-  api.pause = () => { if (api.active && audio) audio.pause(); };
-  api.resume = () => { if (api.active && audio) audio.play().catch(() => { }); };
+  api.pause = () => { if (api.active && audio) { audio.pause(); setState('paused'); } };
+  api.resume = () => { if (api.active && audio) audio.play().then(() => setState('playing')).catch(() => { }); };
   api.stop = stop;
+  api.diag = () => lastErr || lastInfo || 'rien lancé pour l\'instant';
   return api;
 })();
 
