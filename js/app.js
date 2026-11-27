@@ -7,7 +7,7 @@ const DEFAULT = {
   history: [],
   last: {},
   live: null,
-  settings: { sound: true, vibrate: true, iv: { work: 30, rest: 30, rounds: 8 } },
+  settings: { sound: true, vibrate: true, lockAudio: true, iv: { work: 30, rest: 30, rounds: 8 } },
 };
 let S;
 try { S = Object.assign(structuredClone(DEFAULT), JSON.parse(localStorage.getItem(KEY) || '{}')); }
@@ -349,56 +349,86 @@ function viewLive(v) {
   if ($('#nextEx')) $('#nextEx').onclick = () => move(1);
   if ($('#endBtn')) $('#endBtn').onclick = finishLive;
 
-  const logSet = entry => {
+  // Repos qui suivra cette série (inclus dans la piste audio "écran verrouillé")
+  const restAfter = () => {
+    if (log.length + 1 >= sets && !L.items[L.i + 1]) return 0;
+    return it.kind === 'main' ? it.rest : 30;
+  };
+  const withRest = phases => { const r = restAfter(); if (r) phases.push({ dur: r, go: true }); return phases; };
+
+  const logSet = (entry, restAudio = true) => {
     log.push(entry); store();
     const more = log.length < sets;
     const nextIt = more ? it : L.items[L.i + 1];
     if (!nextIt) return go('seance');
     const rest = it.kind === 'main' ? it.rest : 30;
     if (!more) { L.i++; store(); }
-    restOverlay(rest, more ? `Série ${log.length + 1} / ${sets} : ${esc(ex.n)}` : `Ensuite : ${esc(EX[nextIt.id].n)}`, () => go('seance'));
+    const nextTxt = more ? `Série ${log.length + 1} / ${sets} : ${ex.n}` : `Ensuite : ${EX[nextIt.id].n}`;
+    restOverlay(rest, nextTxt, () => go('seance'), restAudio);
   };
   if ($('#setDone')) $('#setDone').onclick = () => {
     if (isReps) logSet({ kg: parseFloat(String($('#kg').value).replace(',', '.')) || 0, reps: parseInt($('#reps').value) || 0 });
     else logSet({ done: true });
   };
   if ($('#holdBtn')) $('#holdBtn').onclick = () => {
-    const runSide = (label, then) => timedOverlay(it.time * 1000, label, 'Tiens bon ! 💪', then);
-    if (ex.sides) runSide('Côté 1', () => timedOverlay(10000, 'Change de côté', 'Prépare-toi', () => runSide('Côté 2', () => logSet({ time: it.time })), 'var(--info)'));
-    else runSide(ex.n, () => logSet({ time: it.time }));
+    const t = it.time;
+    // une seule piste pour tout l'enchaînement (gainage → changement de côté → gainage → repos)
+    LockAudio.phases(withRest(ex.sides ? [{ dur: t, go: true }, { dur: 10, go: true }, { dur: t, go: true }] : [{ dur: t, go: true }]), { title: '💪 ' + ex.n, artist: 'Gainage puis repos' });
+    const runSide = (label, then) => timedOverlay(t * 1000, label, 'Tiens bon ! 💪', then, 'var(--acc)', false);
+    if (ex.sides) runSide('Côté 1', () => timedOverlay(10000, 'Change de côté', 'Prépare-toi', () => runSide('Côté 2', () => logSet({ time: t }, false)), 'var(--info)', false));
+    else runSide(ex.n, () => logSet({ time: t }, false));
   };
-  if ($('#cardioBtn')) $('#cardioBtn').onclick = () => timedOverlay(it.min * 60000, ex.n, 'Garde le rythme', () => logSet({ min: it.min }));
-  if ($('#hiitBtn')) $('#hiitBtn').onclick = () => hiitOverlay(it, ex, () => logSet({ rounds: it.rounds }));
+  if ($('#cardioBtn')) $('#cardioBtn').onclick = () => {
+    LockAudio.phases(withRest([{ dur: it.min * 60, go: true }]), { title: '🏃 ' + ex.n, artist: it.min + ' min' });
+    timedOverlay(it.min * 60000, ex.n, 'Garde le rythme', () => logSet({ min: it.min }, false), 'var(--acc)', false);
+  };
+  if ($('#hiitBtn')) $('#hiitBtn').onclick = () => {
+    const ph = [{ dur: 5 }];
+    for (let r = 1; r <= it.rounds; r++) { ph.push({ dur: it.work, go: true }); if (r < it.rounds && it.rest) ph.push({ dur: it.rest, go: true }); }
+    LockAudio.phases(withRest(ph), { title: '🔥 ' + ex.n, artist: `${it.rounds} × ${it.work}s / ${it.rest}s` });
+    hiitOverlay(it, ex, () => logSet({ rounds: it.rounds }, false));
+  };
 }
 
-function closeOverlay() { if (overlay) { overlay.cd && overlay.cd.stop(); overlay.el.remove(); overlay = null; } }
+// keepAudio = true quand le minuteur s'est terminé normalement (on laisse finir les bips)
+function closeOverlay(keepAudio = false) {
+  if (overlay) { overlay.cd && overlay.cd.stop(); overlay.el.remove(); overlay = null; if (!keepAudio) LockAudio.stop(); }
+}
+const pauseBtn = o => e => {
+  if (o.cd.paused) { o.cd.resume(); LockAudio.resume(); e.target.textContent = 'Pause'; }
+  else { o.cd.pause(); LockAudio.pause(); e.target.textContent = 'Reprendre'; }
+};
 function makeOverlay(html) {
   closeOverlay();
   const el = document.createElement('div'); el.className = 'overlay'; el.innerHTML = html; document.body.appendChild(el);
   overlay = { el }; return overlay;
 }
 
-function restOverlay(sec, nextLbl, done) {
+function restOverlay(sec, nextTxt, done, audio = true) {
   const o = makeOverlay(`<div class="phase muted" style="letter-spacing:.1em;text-transform:uppercase">Repos</div>
     <div class="ring" id="oRing">${ringSVG(1, 'var(--info)')}<div class="lbl"><div class="big" id="oT">${fmt(sec * 1000)}</div></div></div>
     <div class="row" style="width:100%;max-width:360px"><button class="btn grow" id="oMinus">−15 s</button><button class="btn grow" id="oPlus">+15 s</button></div>
     <button class="btn primary" id="oSkip" style="margin-top:12px;width:100%;max-width:360px">Passer le repos ›</button>
-    <div class="next">${nextLbl}</div>`);
+    <div class="next">${esc(nextTxt)}</div>
+    <div class="small muted" style="margin-top:18px">🔒 Tu peux verrouiller le téléphone : ça bipera à la fin.</div>`);
   let total = sec * 1000;
-  const fin = () => { closeOverlay(); done(); };
-  o.cd = Countdown(total, { onTick: ms => { $('#oT', o.el).textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing($('#oRing', o.el), ms / total); }, onEnd: fin });
-  $('#oPlus', o.el).onclick = () => { o.cd.add(15000); total = Math.max(total, o.cd.left); };
-  $('#oMinus', o.el).onclick = () => o.cd.add(-15000);
-  $('#oSkip', o.el).onclick = fin;
+  const meta = { title: '😮‍💨 Repos', artist: nextTxt };
+  if (audio) LockAudio.countdown(sec, meta);
+  o.cd = Countdown(total, { onTick: ms => { $('#oT', o.el).textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing($('#oRing', o.el), ms / total); }, onEnd: () => { closeOverlay(true); done(); } });
+  const adjust = d => { o.cd.add(d); total = Math.max(total, o.cd.left); LockAudio.countdown(o.cd.left / 1000, meta); };
+  $('#oPlus', o.el).onclick = () => adjust(15000);
+  $('#oMinus', o.el).onclick = () => adjust(-15000);
+  $('#oSkip', o.el).onclick = () => { closeOverlay(); done(); };
 }
 
-function timedOverlay(ms, title, sub, done, color = 'var(--acc)') {
+function timedOverlay(ms, title, sub, done, color = 'var(--acc)', audio = true) {
   const o = makeOverlay(`<h2>${esc(title)}</h2><div class="muted">${esc(sub)}</div>
     <div class="ring" id="oRing">${ringSVG(1, color)}<div class="lbl"><div class="big" id="oT">${fmt(ms)}</div></div></div>
     <div class="row" style="width:100%;max-width:360px"><button class="btn grow" id="oPause">Pause</button><button class="btn ghost grow" id="oStop">Arrêter</button></div>`);
   Sound.go();
-  o.cd = Countdown(ms, { onTick: t => { $('#oT', o.el).textContent = fmt(Math.ceil(t / 1000) * 1000); setRing($('#oRing', o.el), t / ms); }, onEnd: () => { closeOverlay(); done(); } });
-  $('#oPause', o.el).onclick = e => { if (o.cd.paused) { o.cd.resume(); e.target.textContent = 'Pause'; } else { o.cd.pause(); e.target.textContent = 'Reprendre'; } };
+  if (audio) LockAudio.countdown(ms / 1000, { title, artist: sub }, true);
+  o.cd = Countdown(ms, { onTick: t => { $('#oT', o.el).textContent = fmt(Math.ceil(t / 1000) * 1000); setRing($('#oRing', o.el), t / ms); }, onEnd: () => { closeOverlay(true); done(); } });
+  $('#oPause', o.el).onclick = pauseBtn(o);
   $('#oStop', o.el).onclick = () => closeOverlay();
 }
 
@@ -418,13 +448,13 @@ function hiitOverlay(it, ex, done) {
       onTick: t => { $('#oT', o.el).textContent = fmt(Math.ceil(t / 1000) * 1000); setRing($('#oRing', o.el), t / dur, col); },
       onEnd: () => {
         if (ph === 'prep') return phase('work', 1);
-        if (ph === 'work') return r >= it.rounds ? (closeOverlay(), done()) : phase('rest', r);
+        if (ph === 'work') return r >= it.rounds ? (closeOverlay(true), done()) : it.rest ? phase('rest', r) : phase('work', r + 1);
         phase('work', r + 1);
       }
     });
   };
   phase('prep', 1);
-  $('#oPause', o.el).onclick = e => { if (o.cd.paused) { o.cd.resume(); e.target.textContent = 'Pause'; } else { o.cd.pause(); e.target.textContent = 'Reprendre'; } };
+  $('#oPause', o.el).onclick = pauseBtn(o);
   $('#oStop', o.el).onclick = () => closeOverlay();
 }
 
@@ -484,7 +514,14 @@ function viewProfil(v) {
     </div>
     <div class="card"><h3>Réglages</h3>
       <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="snd" ${S.settings.sound ? 'checked' : ''}> 🔊 Bips sonores</label>
-      <label class="check" style="color:var(--txt);margin:0;border:0"><input type="checkbox" id="vib" ${S.settings.vibrate ? 'checked' : ''}> 📳 Vibrations</label>
+      <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="vib" ${S.settings.vibrate ? 'checked' : ''}> 📳 Vibrations (Android)</label>
+      <label class="check" style="color:var(--txt);margin:0;border:0"><input type="checkbox" id="lck" ${S.settings.lockAudio ? 'checked' : ''}> 🔒 Bips écran verrouillé + minuteur sur l'écran de verrouillage</label>
+      <p class="small muted" style="margin:2px 0 10px">Le minuteur est joué comme une piste audio : il continue téléphone verrouillé et s'affiche dans le lecteur de l'écran de verrouillage / Dynamic Island. ⚠️ Ça met en pause ta musique pendant les repos ; décoche si tu préfères garder ta musique.</p>
+      <button class="btn block" id="testLock">🔔 Tester : bip dans 10 s (verrouille le téléphone)</button>
+    </div>
+    <div class="card"><h3>📲 Installer comme une appli</h3>
+      <p class="small" style="margin:6px 0 0"><b>iPhone</b> : ouvre le site dans <b>Safari</b> → bouton Partager <b>⎋</b> → <b>« Sur l'écran d'accueil »</b> → Ajouter. L'appli s'ouvre en plein écran, avec son icône, et marche sans réseau.</p>
+      <p class="small" style="margin:6px 0 0"><b>Android</b> : Chrome → menu ⋮ → « Installer l'application ».</p>
     </div>
     <div class="card"><h3>Historique (${S.history.length} séances)</h3>
       ${S.history.slice().reverse().slice(0, 30).map((h, k) => `<details style="padding:6px 0;border-bottom:1px solid var(--line)"><summary><b>${esc(h.name)}</b> <span class="muted small">${new Date(h.date).toLocaleDateString('fr-FR')}${h.minutes ? ' · ' + h.minutes + ' min' : ''}</span></summary>
@@ -505,6 +542,12 @@ function viewProfil(v) {
   $$('[data-del]', v).forEach(b => b.onclick = () => { if (confirm('Supprimer cette séance de l\'historique ?')) { S.history.splice(+b.dataset.del, 1); rerender(); } });
   $('#snd').onchange = e => { S.settings.sound = e.target.checked; store(); };
   $('#vib').onchange = e => { S.settings.vibrate = e.target.checked; store(); };
+  $('#lck').onchange = e => { S.settings.lockAudio = e.target.checked; if (!e.target.checked) LockAudio.stop(); store(); };
+  $('#testLock').onclick = () => {
+    if (!S.settings.sound || !S.settings.lockAudio) { toast('Active les bips et l\'option écran verrouillé'); return; }
+    LockAudio.countdown(10, { title: '🔔 Test Ma Salle', artist: 'Bip dans 10 s' });
+    toast('Verrouille le téléphone, ça bipe dans 10 s');
+  };
   $('#gen').onclick = () => {
     if (p.days.length > 6) { toast('Choisis 6 jours maximum'); return; }
     if (S.program && !confirm('Remplacer le programme actuel ?')) return;

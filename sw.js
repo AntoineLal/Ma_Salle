@@ -1,5 +1,5 @@
 /* Service worker : met le site en cache pour qu'il marche sans réseau (sous-sol !) */
-const CACHE = 'coach-salle-v1';
+const CACHE = 'coach-salle-v2';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/figure.js', 'js/exercises.js', 'js/timer.js', 'js/app.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });

@@ -4,7 +4,7 @@ const Sound = (() => {
   const unlock = () => { if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { } } if (ctx && ctx.state === 'suspended') ctx.resume(); };
   document.addEventListener('pointerdown', unlock, { once: false, passive: true });
   function beep(freq = 880, ms = 150, vol = 0.25) {
-    if (!S.settings.sound) return;
+    if (!S.settings.sound || LockAudio.active) return; // si la piste "écran verrouillé" joue, c'est elle qui bipe
     unlock(); if (!ctx) return;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = 'sine'; o.frequency.value = freq;
@@ -19,6 +19,79 @@ const Sound = (() => {
     end: () => { beep(880, 200); setTimeout(() => beep(1175, 400, 0.3), 220); vib([200, 100, 300]); },
     unlock,
   };
+})();
+
+/* ---------- Minuteur qui marche écran verrouillé ----------
+   Le navigateur met la page en pause quand le téléphone est verrouillé, mais il
+   continue de lire une piste audio. On fabrique donc une piste (silence + bips
+   placés aux bons moments) de la durée exacte du minuteur. Bonus : l'écran de
+   verrouillage / la Dynamic Island affichent le lecteur avec le titre, une barre
+   de progression et le temps restant. */
+const LockAudio = (() => {
+  const RATE = 5000;
+  let audio = null, url = null;
+  const api = { active: false };
+
+  function wav(total, events) {
+    const n = Math.ceil(total * RATE);
+    const buf = new Uint8Array(44 + n), dv = new DataView(buf.buffer);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i); };
+    w(0, 'RIFF'); dv.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt ');
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, RATE, true); dv.setUint32(28, RATE, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true);
+    w(36, 'data'); dv.setUint32(40, n, true);
+    buf.fill(128, 44);
+    for (const e of events) {
+      const s = Math.max(0, Math.floor(e.t * RATE)), len = Math.floor(e.d * RATE);
+      for (let i = 0; i < len && s + i < n; i++) {
+        const env = Math.min(1, i / 40, (len - i) / 250);
+        buf[44 + s + i] = 128 + Math.round(110 * env * Math.sin(2 * Math.PI * e.f * i / RATE));
+      }
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+  const ticks = T => [3, 2, 1].filter(k => T - k > 0.2).map(k => ({ t: T - k, f: 660, d: 0.13 }));
+  const endB = T => [{ t: T, f: 880, d: 0.22 }, { t: T + 0.25, f: 1175, d: 0.45 }];
+  const goB = t => ({ t, f: 1046, d: 0.4 });
+  const hhmm = sec => new Date(Date.now() + sec * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+  function play(total, events, meta) {
+    stop();
+    if (!S.settings.sound || !S.settings.lockAudio || total < 2) return;
+    url = URL.createObjectURL(wav(total + 0.8, events));
+    if (!audio) { audio = new Audio(); audio.setAttribute('playsinline', ''); }
+    audio.src = url;
+    api.active = true;
+    audio.onended = () => { api.active = false; };
+    audio.play().catch(() => { api.active = false; }); // refusé → on retombe sur les bips normaux
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: meta.title, artist: (meta.artist || '') + ' · fin à ' + hhmm(total), album: 'Ma Salle – Coach',
+          artwork: [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }],
+        });
+        navigator.mediaSession.setPositionState({ duration: total + 0.8, playbackRate: 1, position: 0 });
+      } catch (e) { }
+    }
+  }
+  function stop() {
+    api.active = false;
+    if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+    if (url) { URL.revokeObjectURL(url); url = null; }
+  }
+  // Compte à rebours simple : 3 bips puis bip de fin
+  api.countdown = (sec, meta, startGo = false) => play(sec, [...(startGo ? [goB(0)] : []), ...ticks(sec), ...endB(sec)], meta);
+  // Suite de phases (intervalles, gainage côté 1 / côté 2, etc.)
+  api.phases = (phases, meta) => {
+    let t = 0; const ev = [];
+    phases.forEach((p, i) => { if (p.go) ev.push(goB(t)); t += p.dur; if (i < phases.length - 1) ev.push(...ticks(t)); });
+    ev.push(...ticks(t), ...endB(t));
+    play(t, ev, meta);
+  };
+  api.pause = () => { if (api.active && audio) audio.pause(); };
+  api.resume = () => { if (api.active && audio) audio.play().catch(() => { }); };
+  api.stop = stop;
+  return api;
 })();
 
 const Wake = (() => {
@@ -124,18 +197,19 @@ const ChronoPage = (() => {
       <div class="chips" style="justify-content:center;margin-bottom:12px">${presets.map(p => `<button class="chip" data-s="${p}">${p < 60 ? p + ' s' : (p / 60) + ' min'}</button>`).join('')}</div>
       <div class="row" style="margin-bottom:10px"><button class="btn grow" id="cdMinus">−15 s</button><button class="btn grow" id="cdPlus">+15 s</button></div>
       <div class="row"><button class="btn ghost grow" id="cdReset">Reset</button><button class="btn primary grow" id="cdGo"></button></div>
-      <p class="muted small" style="text-align:center;margin:12px 0 0">Bips aux 3 dernières secondes + vibration à la fin. L'écran reste allumé.</p></div>`;
+      <p class="muted small" style="text-align:center;margin:12px 0 0">Bips aux 3 dernières secondes, même écran verrouillé. Le temps restant s'affiche sur l'écran de verrouillage.</p></div>`;
     const T = el.querySelector('#cdT'), ring = el.querySelector('#cdRing'), go = el.querySelector('#cdGo');
     const show = ms => { cdLeft = ms; if (!T.isConnected) return; T.textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing(ring, ms / cdTotal); };
     const btn = () => go.textContent = cd && !cd.paused ? 'Pause' : (cd ? 'Reprendre' : 'Démarrer');
-    const start = () => { Sound.go(); Wake.on(); cd = Countdown(cdLeft, { onTick: show, onEnd: () => { cd = null; Wake.off(); cdLeft = cdTotal; if (go.isConnected) { btn(); show(cdTotal); el.querySelector('#cdPh').textContent = 'Terminé !'; } } }); btn(); };
-    go.onclick = () => { if (!cd) start(); else if (cd.paused) { cd.resume(); btn(); } else { cd.pause(); btn(); } };
+    const lock = () => LockAudio.countdown(cdLeft / 1000, { title: '⏱ Minuteur', artist: 'Ma Salle' });
+    const start = (withAudio = true) => { Sound.go(); Wake.on(); if (withAudio) lock(); cd = Countdown(cdLeft, { onTick: show, onEnd: () => { cd = null; Wake.off(); cdLeft = cdTotal; if (go.isConnected) { btn(); show(cdTotal); el.querySelector('#cdPh').textContent = 'Terminé !'; } } }); btn(); };
+    go.onclick = () => { if (!cd) start(); else if (cd.paused) { cd.resume(); LockAudio.resume(); btn(); } else { cd.pause(); LockAudio.pause(); btn(); } };
     el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (cd) cd.stop(); cd = null; cdTotal = cdLeft = b.dataset.s * 1000; show(cdLeft); btn(); start(); });
-    el.querySelector('#cdPlus').onclick = () => { if (cd) cd.add(15000); else { cdTotal += 15000; show(cdLeft + 15000); } cdTotal = Math.max(cdTotal, cdLeft); };
-    el.querySelector('#cdMinus').onclick = () => { if (cd) cd.add(-15000); else if (cdLeft > 15000) { cdTotal -= 15000; show(cdLeft - 15000); } };
-    el.querySelector('#cdReset').onclick = () => { if (cd) cd.stop(); cd = null; cdLeft = cdTotal; show(cdLeft); btn(); Wake.off(); };
+    el.querySelector('#cdPlus').onclick = () => { if (cd) { cd.add(15000); if (!cd.paused) lock(); } else { cdTotal += 15000; show(cdLeft + 15000); } cdTotal = Math.max(cdTotal, cdLeft); };
+    el.querySelector('#cdMinus').onclick = () => { if (cd) { cd.add(-15000); if (!cd.paused) lock(); } else if (cdLeft > 15000) { cdTotal -= 15000; show(cdLeft - 15000); } };
+    el.querySelector('#cdReset').onclick = () => { if (cd) cd.stop(); cd = null; LockAudio.stop(); cdLeft = cdTotal; show(cdLeft); btn(); Wake.off(); };
     // reconnecte l'affichage si un minuteur tourne déjà
-    if (cd) { const old = cd; old.pause(); cd = null; cdLeft = old.left; start(); }
+    if (cd) { const old = cd; old.pause(); cd = null; cdLeft = old.left; start(false); }
     show(cdLeft); btn();
   }
 
@@ -186,8 +260,17 @@ const ChronoPage = (() => {
       draw();
     };
     const finish = () => { iv = null; ivState = { phase: 'done', round: c.rounds, left: 0, total: 1 }; Wake.off(); draw(); };
-    $('#ivGo').onclick = () => { if (!iv) { save(); Wake.on(); phase('prep', 1); } else if (iv.paused) iv.resume(); else iv.pause(); draw(); };
-    $('#ivStop').onclick = () => { if (iv) iv.stop(); iv = null; ivState = null; Wake.off(); save(); $('#ivPh').textContent = 'Prêt'; $('#ivGo').textContent = 'Démarrer'; setRing($('#ivRing'), 1, 'var(--ok)'); };
+    $('#ivGo').onclick = () => {
+      if (!iv) {
+        save(); Wake.on();
+        const ph = [{ dur: 5 }];
+        for (let r = 1; r <= c.rounds; r++) { ph.push({ dur: c.work, go: true }); if (r < c.rounds && c.rest > 0) ph.push({ dur: c.rest, go: true }); }
+        LockAudio.phases(ph, { title: `🔥 Intervalles ${c.work}/${c.rest} × ${c.rounds}`, artist: 'Ma Salle' });
+        phase('prep', 1);
+      } else if (iv.paused) { iv.resume(); LockAudio.resume(); } else { iv.pause(); LockAudio.pause(); }
+      draw();
+    };
+    $('#ivStop').onclick = () => { if (iv) iv.stop(); iv = null; LockAudio.stop(); ivState = null; Wake.off(); save(); $('#ivPh').textContent = 'Prêt'; $('#ivGo').textContent = 'Démarrer'; setRing($('#ivRing'), 1, 'var(--ok)'); };
     draw();
   }
 
