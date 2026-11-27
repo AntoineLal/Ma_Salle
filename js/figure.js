@@ -117,7 +117,7 @@
   // Crée un schéma animé dans "container" pour l'exercice "ex"
   function render(container, ex, opts = {}) {
     const frames = (typeof ex.frames === 'function' ? ex.frames() : ex.frames).map(resolve);
-    const svg = el('svg', { viewBox: '0 0 200 150', class: 'fig' });
+    const svg = el('svg', { viewBox: '0 -14 200 164', class: 'fig' });
     svg.appendChild(el('line', { x1: 0, y1: 141, x2: 200, y2: 141, class: 'ground', 'stroke-width': 2 }));
     const back = el('g', {}), body = el('g', {}), front = el('g', {});
     svg.append(back, body, front);

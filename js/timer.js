@@ -1,32 +1,12 @@
 /* Sons, vibrations, écran allumé, et page Chrono (chronomètre / minuteur / intervalles) */
+/* Plus aucun son : ça coupait la musique. Alerte = notification ntfy (vibration, voir plus bas)
+   + vibration directe sur Android. */
 const Sound = (() => {
-  let ctx = null;
-  const unlock = () => { if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { } } if (ctx && ctx.state === 'suspended') ctx.resume(); };
-  document.addEventListener('pointerdown', unlock, { once: false, passive: true });
-  function beep(freq = 880, ms = 150, vol = 0.25) {
-    if (!S.settings.sound || LockAudio.active) return; // si la piste "écran verrouillé" joue, c'est elle qui bipe
-    unlock(); if (!ctx) return;
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'sine'; o.frequency.value = freq;
-    g.gain.setValueAtTime(vol, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + ms / 1000);
-    o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + ms / 1000 + 0.02);
-  }
   const vib = p => { if (S.settings.vibrate && navigator.vibrate) navigator.vibrate(p); };
-  return {
-    tick: () => beep(660, 110),
-    go: () => { beep(1046, 350, 0.3); vib(250); },
-    end: () => { beep(880, 200); setTimeout(() => beep(1175, 400, 0.3), 220); vib([200, 100, 300]); },
-    unlock,
-  };
+  const none = () => { };
+  return { tick: none, go: () => vib(200), end: () => vib([200, 100, 300]), unlock: none };
 })();
 
-/* ---------- Minuteur qui marche écran verrouillé ----------
-   Le navigateur met la page en pause quand le téléphone est verrouillé, mais il
-   continue de lire une piste audio. On fabrique donc une piste (silence + bips
-   placés aux bons moments) de la durée exacte du minuteur. Bonus : l'écran de
-   verrouillage / la Dynamic Island affichent le lecteur avec le titre, une barre
-   de progression et le temps restant. */
 /* ---------- Notification (vibration même en silencieux) via ntfy.sh ----------
    Au lancement d'un minuteur on demande à ntfy.sh d'envoyer une notification dans X secondes
    (envoi différé, gratuit, sans compte). Elle arrive dans l'appli iPhone "ntfy" et fait vibrer le
@@ -66,100 +46,12 @@ const Ntfy = (() => {
   };
 })();
 
-const LockAudio = (() => {
-  // WAV 16 bits mono 8 kHz : format "classique" que iOS lit sans problème
-  // (la version précédente en 5 kHz / 8 bits était refusée par iOS).
-  const RATE = 8000;
-  let audio = null, url = null, lastErr = '', lastInfo = '';
-  const api = { active: false, version: 4 };
-
-  function wav(total, events) {
-    const n = Math.ceil(total * RATE), bytes = n * 2;
-    const buf = new Uint8Array(44 + bytes), dv = new DataView(buf.buffer);
-    const w = (o, s) => { for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i); };
-    w(0, 'RIFF'); dv.setUint32(4, 36 + bytes, true); w(8, 'WAVE'); w(12, 'fmt ');
-    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
-    dv.setUint32(24, RATE, true); dv.setUint32(28, RATE * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
-    w(36, 'data'); dv.setUint32(40, bytes, true);
-    // le silence = des zéros : rien à remplir
-    for (const e of events) {
-      const s = Math.max(0, Math.floor(e.t * RATE)), len = Math.floor(e.d * RATE);
-      for (let i = 0; i < len && s + i < n; i++) {
-        const env = Math.min(1, i / 60, (len - i) / 400);
-        dv.setInt16(44 + (s + i) * 2, Math.round(26000 * env * Math.sin(2 * Math.PI * e.f * i / RATE)), true);
-      }
-    }
-    return new Blob([buf], { type: 'audio/wav' });
-  }
-  // Un "bip" = deux notes rapprochées, plus audibles qu'une seule
-  const bip = (t, f, d = 0.16) => [{ t, f, d }, { t: t + d + 0.05, f: f * 1.25, d }];
-  const ticks = T => [3, 2, 1].filter(k => T - k > 0.2).map(k => ({ t: T - k, f: 700, d: 0.14 }));
-  const endB = T => [...bip(T, 880, 0.2), ...bip(T + 0.55, 1175, 0.3)];
-  const goB = t => ({ t, f: 1046, d: 0.35 });
-  const hhmm = sec => new Date(Date.now() + sec * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-  function ensureAudio() {
-    if (audio) return audio;
-    audio = new Audio();
-    audio.preload = 'auto';
-    audio.setAttribute('playsinline', '');
-    audio.setAttribute('webkit-playsinline', '');
-    audio.style.display = 'none';
-    document.body.appendChild(audio);
-    audio.addEventListener('ended', () => { api.active = false; setState('none'); });
-    audio.addEventListener('error', () => { lastErr = 'erreur de lecture (code ' + (audio.error && audio.error.code) + ')'; api.active = false; });
-    return audio;
-  }
-  const setState = s => { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; } catch (e) { } };
-
-  function play(total, events, meta) {
-    stopAudio();
-    lastErr = ''; lastInfo = '';
-    if (!S.settings.sound || !S.settings.lockAudio || total < 2) return Promise.resolve(false);
-    const dur = total + 1.4;
-    url = URL.createObjectURL(wav(dur, events));
-    const a = ensureAudio();
-    a.src = url;
-    a.volume = 1;
-    api.active = true;
-    // Lecteur de l'écran de verrouillage : on renseigne tout AVANT de lancer la lecture
-    if ('mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: meta.title, artist: (meta.artist || '') + ' · fin à ' + hhmm(total), album: 'Ma Salle – Coach',
-          artwork: [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }, { src: new URL('icon-192.png', location.href).href, sizes: '192x192', type: 'image/png' }],
-        });
-      } catch (e) { }
-    }
-    const p = a.play();
-    return Promise.resolve(p).then(() => {
-      lastInfo = 'lecture OK (' + Math.round(dur) + ' s)';
-      setState('playing');
-      try { if ('mediaSession' in navigator) navigator.mediaSession.setPositionState({ duration: dur, playbackRate: 1, position: 0 }); } catch (e) { }
-      return true;
-    }).catch(err => { api.active = false; lastErr = 'lecture refusée : ' + (err && err.name); return false; });
-  }
-  function stop() { stopAudio(); Ntfy.stop(); }
-  function stopAudio() {
-    api.active = false;
-    if (audio) { audio.pause(); audio.removeAttribute('src'); try { audio.load(); } catch (e) { } }
-    if (url) { URL.revokeObjectURL(url); url = null; }
-    setState('none');
-  }
-  api.countdown = (sec, meta, startGo = false) => { Ntfy.start(sec, meta.notif); return play(sec, [...(startGo ? [goB(0)] : []), ...ticks(sec), ...endB(sec)], meta); };
-  api.phases = (phases, meta) => {
-    let t = 0; const ev = [];
-    phases.forEach((p, i) => { if (p.go) ev.push(goB(t)); t += p.dur; if (i < phases.length - 1) ev.push(...ticks(t)); });
-    ev.push(...ticks(t), ...endB(t));
-    Ntfy.start(t, meta.notif);
-    return play(t, ev, meta);
-  };
-  api.pause = () => { Ntfy.pause(); if (api.active && audio) { audio.pause(); setState('paused'); } };
-  api.resume = () => { Ntfy.resume(); if (api.active && audio) audio.play().then(() => setState('playing')).catch(() => { }); };
-  api.stop = stop;
-  api.diag = () => lastErr || lastInfo || 'rien lancé pour l\'instant';
-  return api;
-})();
+/* Alarm : mêmes appels qu'avant, mais ne fait que programmer / annuler la notification ntfy. */
+const Alarm = {
+  countdown(sec, meta) { return Ntfy.start(sec, meta && meta.notif); },
+  phases(phases, meta) { return Ntfy.start(phases.reduce((t, p) => t + p.dur, 0), meta && meta.notif); },
+  stop() { Ntfy.stop(); }, pause() { Ntfy.pause(); }, resume() { Ntfy.resume(); },
+};
 
 const Wake = (() => {
   let lock = null;
@@ -264,17 +156,17 @@ const ChronoPage = (() => {
       <div class="chips" style="justify-content:center;margin-bottom:12px">${presets.map(p => `<button class="chip" data-s="${p}">${p < 60 ? p + ' s' : (p / 60) + ' min'}</button>`).join('')}</div>
       <div class="row" style="margin-bottom:10px"><button class="btn grow" id="cdMinus">−15 s</button><button class="btn grow" id="cdPlus">+15 s</button></div>
       <div class="row"><button class="btn ghost grow" id="cdReset">Reset</button><button class="btn primary grow" id="cdGo"></button></div>
-      <p class="muted small" style="text-align:center;margin:12px 0 0">Bips aux 3 dernières secondes, même écran verrouillé. Le temps restant s'affiche sur l'écran de verrouillage.</p></div>`;
+      <p class="muted small" style="text-align:center;margin:12px 0 0">Pour être prévenu par vibration quand tu verrouilles le téléphone : active les notifications dans Profil.</p></div>`;
     const T = el.querySelector('#cdT'), ring = el.querySelector('#cdRing'), go = el.querySelector('#cdGo');
     const show = ms => { cdLeft = ms; if (!T.isConnected) return; T.textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing(ring, ms / cdTotal); };
     const btn = () => go.textContent = cd && !cd.paused ? 'Pause' : (cd ? 'Reprendre' : 'Démarrer');
-    const lock = () => LockAudio.countdown(cdLeft / 1000, { title: '⏱ Minuteur', artist: 'Ma Salle' });
+    const lock = () => Alarm.countdown(cdLeft / 1000, { title: '⏱ Minuteur', artist: 'Ma Salle' });
     const start = (withAudio = true) => { Sound.go(); Wake.on(); if (withAudio) lock(); cd = Countdown(cdLeft, { onTick: show, onEnd: () => { cd = null; Wake.off(); cdLeft = cdTotal; if (go.isConnected) { btn(); show(cdTotal); el.querySelector('#cdPh').textContent = 'Terminé !'; } } }); btn(); };
-    go.onclick = () => { if (!cd) start(); else if (cd.paused) { cd.resume(); LockAudio.resume(); btn(); } else { cd.pause(); LockAudio.pause(); btn(); } };
+    go.onclick = () => { if (!cd) start(); else if (cd.paused) { cd.resume(); Alarm.resume(); btn(); } else { cd.pause(); Alarm.pause(); btn(); } };
     el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (cd) cd.stop(); cd = null; cdTotal = cdLeft = b.dataset.s * 1000; show(cdLeft); btn(); start(); });
     el.querySelector('#cdPlus').onclick = () => { if (cd) { cd.add(15000); if (!cd.paused) lock(); } else { cdTotal += 15000; show(cdLeft + 15000); } cdTotal = Math.max(cdTotal, cdLeft); };
     el.querySelector('#cdMinus').onclick = () => { if (cd) { cd.add(-15000); if (!cd.paused) lock(); } else if (cdLeft > 15000) { cdTotal -= 15000; show(cdLeft - 15000); } };
-    el.querySelector('#cdReset').onclick = () => { if (cd) cd.stop(); cd = null; LockAudio.stop(); cdLeft = cdTotal; show(cdLeft); btn(); Wake.off(); };
+    el.querySelector('#cdReset').onclick = () => { if (cd) cd.stop(); cd = null; Alarm.stop(); cdLeft = cdTotal; show(cdLeft); btn(); Wake.off(); };
     // reconnecte l'affichage si un minuteur tourne déjà
     if (cd) { const old = cd; old.pause(); cd = null; cdLeft = old.left; start(false); }
     show(cdLeft); btn();
@@ -332,12 +224,12 @@ const ChronoPage = (() => {
         save(); Wake.on();
         const ph = [{ dur: 5 }];
         for (let r = 1; r <= c.rounds; r++) { ph.push({ dur: c.work, go: true }); if (r < c.rounds && c.rest > 0) ph.push({ dur: c.rest, go: true }); }
-        LockAudio.phases(ph, { title: `🔥 Intervalles ${c.work}/${c.rest} × ${c.rounds}`, artist: 'Ma Salle' });
+        Alarm.phases(ph, { title: `🔥 Intervalles ${c.work}/${c.rest} × ${c.rounds}`, artist: 'Ma Salle' });
         phase('prep', 1);
-      } else if (iv.paused) { iv.resume(); LockAudio.resume(); } else { iv.pause(); LockAudio.pause(); }
+      } else if (iv.paused) { iv.resume(); Alarm.resume(); } else { iv.pause(); Alarm.pause(); }
       draw();
     };
-    $('#ivStop').onclick = () => { if (iv) iv.stop(); iv = null; LockAudio.stop(); ivState = null; Wake.off(); save(); $('#ivPh').textContent = 'Prêt'; $('#ivGo').textContent = 'Démarrer'; setRing($('#ivRing'), 1, 'var(--ok)'); };
+    $('#ivStop').onclick = () => { if (iv) iv.stop(); iv = null; Alarm.stop(); ivState = null; Wake.off(); save(); $('#ivPh').textContent = 'Prêt'; $('#ivGo').textContent = 'Démarrer'; setRing($('#ivRing'), 1, 'var(--ok)'); };
     draw();
   }
 

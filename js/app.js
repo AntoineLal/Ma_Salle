@@ -7,7 +7,7 @@ const DEFAULT = {
   history: [],
   last: {},
   live: null,
-  settings: { sound: true, vibrate: true, lockAudio: true, ntfy: { on: false, topic: '' }, iv: { work: 30, rest: 30, rounds: 8 } },
+  settings: { vibrate: true, ntfy: { on: false, topic: '' }, iv: { work: 30, rest: 30, rounds: 8 } },
 };
 let S;
 try { S = Object.assign(structuredClone(DEFAULT), JSON.parse(localStorage.getItem(KEY) || '{}')); }
@@ -37,14 +37,14 @@ const available = ex => ex.eq.every(id => S.equip[id]);
 
 /* ============ Générateur de programme ============ */
 const TEMPLATES = {
-  fullA: { n: 'Full body A', slots: ['squat', 'push_h', 'pull_v', 'hinge', 'push_v', 'pull_h', 'core', 'biceps', 'triceps'] },
-  fullB: { n: 'Full body B', slots: ['hinge', 'pull_h', 'push_h', 'lunge', 'side_delt', 'pull_v', 'core', 'triceps', 'biceps'] },
+  fullA: { n: 'Full body A', slots: ['squat', 'push_h', 'pull_v', 'hinge', 'push_v', 'pull_h', 'core', 'biceps', 'triceps', 'core'] },
+  fullB: { n: 'Full body B', slots: ['hinge', 'pull_h', 'push_h', 'lunge', 'side_delt', 'pull_v', 'core', 'triceps', 'biceps', 'lower_back'] },
   fullC: { n: 'Full body C', slots: ['squat', 'pull_v', 'push_h', 'glute_iso', 'rear_delt', 'quad_iso', 'core', 'ham_iso', 'push_iso'] },
   upper: { n: 'Haut du corps', slots: ['push_h', 'pull_v', 'push_v', 'pull_h', 'push_iso', 'side_delt', 'biceps', 'triceps', 'rear_delt'] },
-  lower: { n: 'Bas du corps + abdos', slots: ['squat', 'hinge', 'lunge', 'quad_iso', 'ham_iso', 'core', 'glute_iso', 'calves', 'lower_back'] },
+  lower: { n: 'Bas du corps + abdos', slots: ['squat', 'hinge', 'lunge', 'glute_iso', 'quad_iso', 'ham_iso', 'core', 'calves', 'lower_back', 'core'] },
   push: { n: 'Push – pecs, épaules, triceps', slots: ['push_h', 'push_v', 'push_h', 'push_iso', 'side_delt', 'triceps', 'triceps', 'core'] },
   pull: { n: 'Pull – dos, biceps', slots: ['pull_v', 'pull_h', 'pull_v', 'rear_delt', 'biceps', 'lower_back', 'biceps', 'core'] },
-  legs: { n: 'Jambes + abdos', slots: ['squat', 'hinge', 'quad_iso', 'ham_iso', 'lunge', 'core', 'glute_iso', 'calves'] },
+  legs: { n: 'Jambes + abdos', slots: ['squat', 'hinge', 'lunge', 'quad_iso', 'ham_iso', 'glute_iso', 'core', 'calves', 'core'] },
 };
 function splitFor(n, level) {
   n = Math.max(1, Math.min(6, n));
@@ -69,6 +69,7 @@ function candidates(pat, level, exclude = []) {
 
 function params(ex, idx, p) {
   const lvl = p.level, goal = p.goal;
+  if (ex.stretch) return { sets: 1, time: 30, rest: 10, stretch: true };
   if (ex.type === 'time') {
     const t = [30, 40, 60][lvl - 1] + (goal === 'endurance' ? 15 : 0);
     return { sets: 3, time: t, rest: 45 };
@@ -89,13 +90,30 @@ function params(ex, idx, p) {
   }
 }
 
+let PREV = new Set();   // exercices du programme précédent : on essaie de ne pas les reprendre
+function preferFresh(list) { const f = list.filter(e => !PREV.has(e.id)); return f.length ? f : list; }
 function pickCardio(exclude = []) {
   const c = EXERCISES.filter(e => e.type === 'cardio' && available(e) && !exclude.includes(e.id));
-  return c.length ? c[Math.floor(Math.random() * c.length)] : null;
+  return c.length ? shuffle(preferFresh(c))[0] : null;
 }
 function pickHiit() {
   const c = EXERCISES.filter(e => e.pat === 'hiit' && available(e));
-  return c.length ? c[Math.floor(Math.random() * c.length)] : null;
+  return c.length ? shuffle(preferFresh(c))[0] : null;
+}
+// Étirements ciblés sur les muscles travaillés
+const STRETCH_FOR = {
+  pecs: ['et_pecs'], epaules: ['et_pecs', 'et_triceps'], biceps: ['et_pecs'], triceps: ['et_triceps'], dos: ['et_enfant'], lombaires: ['et_enfant', 'et_fessiers'],
+  quadri: ['et_quadri', 'et_hanches'], ischios: ['et_ischios'], fessiers: ['et_fessiers', 'et_papillon'], mollets: ['et_ischios'], abdos: ['et_enfant', 'et_hanches'],
+};
+function stretchBlock(items, p) {
+  const want = [];
+  const gs = items.filter(i => i.kind === 'main').map(i => EX[i.id].g);
+  gs.forEach(g => (STRETCH_FOR[g] || []).forEach(id => { if (!want.includes(id)) want.push(id); }));
+  const max = p.duration >= 75 ? 5 : p.duration >= 45 ? 4 : 3;
+  const avail = id => EX[id] && available(EX[id]);
+  let pick = want.filter(avail).slice(0, max);
+  if (pick.length < Math.min(3, max)) shuffle(EXERCISES.filter(e => e.stretch && available(e) && !pick.includes(e.id))).slice(0, Math.min(3, max) - pick.length).forEach(e => pick.push(e.id));
+  return pick.map(id => Object.assign({ id, kind: 'main' }, params(EX[id], 0, p)));
 }
 
 function buildSession(key, p, usedWeek) {
@@ -110,14 +128,15 @@ function buildSession(key, p, usedWeek) {
     if (items.filter(i => i.kind === 'main').length >= n) break;
     let c = candidates(slot, p.level, used);
     if (!c.length) continue;
-    const fresh = c.filter(e => !usedWeek.has(e.id));
-    const ex = shuffle(fresh.length ? fresh : c)[0];
+    const fresh = c.filter(e => !usedWeek.has(e.id) && !PREV.has(e.id));
+    const semi = c.filter(e => !usedWeek.has(e.id));
+    const ex = shuffle(fresh.length ? fresh : semi.length ? semi : c)[0];
     used.push(ex.id); usedWeek.add(ex.id);
     items.push(Object.assign({ id: ex.id, kind: 'main' }, params(ex, items.length, p)));
   }
   // compléter si du matériel manque
   if (items.length < n) {
-    const extra = shuffle(EXERCISES.filter(e => available(e) && !used.includes(e.id) && !['cardio', 'hiit'].includes(e.pat)));
+    const extra = shuffle(EXERCISES.filter(e => available(e) && !used.includes(e.id) && !['cardio', 'hiit', 'stretch'].includes(e.pat)));
     for (const ex of extra) { if (items.length >= n) break; used.push(ex.id); items.push(Object.assign({ id: ex.id, kind: 'main' }, params(ex, items.length, p))); }
   }
   // échauffement
@@ -131,6 +150,8 @@ function buildSession(key, p, usedWeek) {
   } else if (p.goal === 'endurance') {
     const c = pickCardio(wu ? [wu.id] : []); if (c) items.push({ id: c.id, kind: 'cardio', min: p.duration >= 60 ? 20 : 12, note: 'Rythme régulier' });
   }
+  // retour au calme
+  items.push(...stretchBlock(items, p));
   return { key, name: t.n, items };
 }
 
@@ -139,6 +160,7 @@ function generateProgram() {
   const days = p.days.slice().sort((a, b) => a - b).slice(0, 6);
   if (!days.length) { toast('Choisis au moins un jour'); return false; }
   const split = splitFor(days.length, p.level);
+  PREV = new Set(S.program ? S.program.sessions.flatMap(se => se.items.map(i => i.id)) : []);
   const usedWeek = new Set();
   const sessions = split.map(k => buildSession(k, p, usedWeek));
   // noms A/B quand une séance revient deux fois
@@ -177,6 +199,7 @@ function prescription(it) {
   return `${it.sets} × ${what}${ex.sides && it.time ? ' / côté' : ''} · repos ${it.rest < 120 ? it.rest + ' s' : (it.rest / 60).toFixed(it.rest % 60 ? 1 : 0).replace('.', ',') + ' min'}`;
 }
 const KIND_LABEL = { warmup: 'Échauffement', main: '', hiit: 'Finisher HIIT', cardio: 'Cardio' };
+const kindLabel = it => (it.stretch || EX[it.id].stretch) ? 'Étirement' : (KIND_LABEL[it.kind] || '');
 
 function exRow(it, n, extra = '') {
   const ex = EX[it.id];
@@ -185,7 +208,7 @@ function exRow(it, n, extra = '') {
     <div class="thumb" data-fig="${it.id}"></div>
     <div class="grow"><h3>${n ? n + '. ' : ''}${esc(ex.n)}</h3>
       <div class="meta">${prescription(it)}</div>
-      <div class="small muted">${KIND_LABEL[it.kind] ? '<span class="tag acc">' + KIND_LABEL[it.kind] + '</span>' : ''}${esc(ex.m)}${last && last.kg ? ' · dernière fois ' + last.kg + ' kg × ' + last.reps : ''}</div>
+      <div class="small muted">${kindLabel(it) ? '<span class="tag acc">' + kindLabel(it) + '</span>' : ''}${esc(ex.m)}${last && last.kg ? ' · dernière fois ' + last.kg + ' kg × ' + last.reps : ''}</div>
     </div>${extra}</button>`;
 }
 function mountThumbs(root, animate = false) {
@@ -246,7 +269,7 @@ function viewPlanning(v) {
     const done = doneOn(isoDate(date));
     html += `<button class="day ${s ? '' : 'rest'} ${d === ti ? 'today' : ''}" ${s ? `data-s="${si}"` : ''}>
       <div class="d"><small>${DAYS[d]}</small><b>${date.getDate()}</b></div>
-      <div class="grow">${s ? `<b>${esc(s.name)}</b><div class="small muted">${s.items.filter(i => i.kind === 'main').length} exercices${s.items.some(i => i.kind !== 'main') ? ' + cardio' : ''}</div>` : '<span class="muted">Repos 😴</span>'}</div>
+      <div class="grow">${s ? `<b>${esc(s.name)}</b><div class="small muted">${s.items.filter(i => i.kind === 'main' && !i.stretch).length} exercices${s.items.some(i => i.kind !== 'main') ? ' + cardio' : ''} + étirements</div>` : '<span class="muted">Repos 😴</span>'}</div>
       ${done ? '<span class="done">✓</span>' : s ? '<span class="muted">›</span>' : ''}</button>`;
   }
   html += `</div><div class="section-title">Historique récent</div>`;
@@ -329,7 +352,7 @@ function viewLive(v) {
 
   v.innerHTML = `<div class="live">
     <div class="progress"><div style="width:${(L.i / total) * 100}%"></div></div>
-    <div class="row between small muted"><span>Exercice ${L.i + 1} / ${total}</span><span>${KIND_LABEL[it.kind] || ''}</span></div>
+    <div class="row between small muted"><span>Exercice ${L.i + 1} / ${total}</span><span>${kindLabel(it)}</span></div>
     <h2 style="margin:4px 0 2px">${esc(ex.n)}</h2>
     <div class="meta" style="color:var(--acc2);font-weight:600">${prescription(it)}</div>
     ${it.note ? `<div class="small muted">${esc(it.note)}</div>` : ''}
@@ -373,30 +396,30 @@ function viewLive(v) {
   if ($('#holdBtn')) $('#holdBtn').onclick = () => {
     const t = it.time;
     // une seule piste pour tout l'enchaînement (gainage → changement de côté → gainage → repos)
-    LockAudio.phases(withRest(ex.sides ? [{ dur: t, go: true }, { dur: 10, go: true }, { dur: t, go: true }] : [{ dur: t, go: true }]), { title: '💪 ' + ex.n, artist: 'Gainage puis repos', notif: 'Gainage et repos terminés : à toi de jouer 💪' });
+    Alarm.phases(withRest(ex.sides ? [{ dur: t, go: true }, { dur: 10, go: true }, { dur: t, go: true }] : [{ dur: t, go: true }]), { title: '💪 ' + ex.n, artist: 'Gainage puis repos', notif: 'Gainage et repos terminés : à toi de jouer 💪' });
     const runSide = (label, then) => timedOverlay(t * 1000, label, 'Tiens bon ! 💪', then, 'var(--acc)', false);
     if (ex.sides) runSide('Côté 1', () => timedOverlay(10000, 'Change de côté', 'Prépare-toi', () => runSide('Côté 2', () => logSet({ time: t }, false)), 'var(--info)', false));
     else runSide(ex.n, () => logSet({ time: t }, false));
   };
   if ($('#cardioBtn')) $('#cardioBtn').onclick = () => {
-    LockAudio.phases(withRest([{ dur: it.min * 60, go: true }]), { title: '🏃 ' + ex.n, artist: it.min + ' min', notif: 'Cardio terminé 🏃' });
+    Alarm.phases(withRest([{ dur: it.min * 60, go: true }]), { title: '🏃 ' + ex.n, artist: it.min + ' min', notif: 'Cardio terminé 🏃' });
     timedOverlay(it.min * 60000, ex.n, 'Garde le rythme', () => logSet({ min: it.min }, false), 'var(--acc)', false);
   };
   if ($('#hiitBtn')) $('#hiitBtn').onclick = () => {
     const ph = [{ dur: 5 }];
     for (let r = 1; r <= it.rounds; r++) { ph.push({ dur: it.work, go: true }); if (r < it.rounds && it.rest) ph.push({ dur: it.rest, go: true }); }
-    LockAudio.phases(withRest(ph), { title: '🔥 ' + ex.n, artist: `${it.rounds} × ${it.work}s / ${it.rest}s`, notif: 'Intervalles terminés 🔥' });
+    Alarm.phases(withRest(ph), { title: '🔥 ' + ex.n, artist: `${it.rounds} × ${it.work}s / ${it.rest}s`, notif: 'Intervalles terminés 🔥' });
     hiitOverlay(it, ex, () => logSet({ rounds: it.rounds }, false));
   };
 }
 
 // keepAudio = true quand le minuteur s'est terminé normalement (on laisse finir les bips)
 function closeOverlay(keepAudio = false) {
-  if (overlay) { overlay.cd && overlay.cd.stop(); overlay.el.remove(); overlay = null; if (!keepAudio) LockAudio.stop(); }
+  if (overlay) { overlay.cd && overlay.cd.stop(); overlay.el.remove(); overlay = null; if (!keepAudio) Alarm.stop(); }
 }
 const pauseBtn = o => e => {
-  if (o.cd.paused) { o.cd.resume(); LockAudio.resume(); e.target.textContent = 'Pause'; }
-  else { o.cd.pause(); LockAudio.pause(); e.target.textContent = 'Reprendre'; }
+  if (o.cd.paused) { o.cd.resume(); Alarm.resume(); e.target.textContent = 'Pause'; }
+  else { o.cd.pause(); Alarm.pause(); e.target.textContent = 'Reprendre'; }
 };
 function makeOverlay(html) {
   closeOverlay();
@@ -410,12 +433,12 @@ function restOverlay(sec, nextTxt, done, audio = true) {
     <div class="row" style="width:100%;max-width:360px"><button class="btn grow" id="oMinus">−15 s</button><button class="btn grow" id="oPlus">+15 s</button></div>
     <button class="btn primary" id="oSkip" style="margin-top:12px;width:100%;max-width:360px">Passer le repos ›</button>
     <div class="next">${esc(nextTxt)}</div>
-    <div class="small muted" style="margin-top:18px">🔒 Tu peux verrouiller le téléphone : ça bipera à la fin.</div>`);
+    <div class="small muted" style="margin-top:18px">${S.settings.ntfy.on ? '🔔 Tu seras prévenu par notification à la fin.' : 'Astuce : active les notifications (Profil) pour être prévenu par vibration.'}</div>`);
   let total = sec * 1000;
   const meta = { title: '😮‍💨 Repos', artist: nextTxt, notif: 'Repos terminé : à toi de jouer 💪' };
-  if (audio) LockAudio.countdown(sec, meta);
+  if (audio) Alarm.countdown(sec, meta);
   o.cd = Countdown(total, { onTick: ms => { $('#oT', o.el).textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing($('#oRing', o.el), ms / total); }, onEnd: () => { closeOverlay(true); done(); } });
-  const adjust = d => { o.cd.add(d); total = Math.max(total, o.cd.left); LockAudio.countdown(o.cd.left / 1000, meta); };
+  const adjust = d => { o.cd.add(d); total = Math.max(total, o.cd.left); Alarm.countdown(o.cd.left / 1000, meta); };
   $('#oPlus', o.el).onclick = () => adjust(15000);
   $('#oMinus', o.el).onclick = () => adjust(-15000);
   $('#oSkip', o.el).onclick = () => { closeOverlay(); done(); };
@@ -426,7 +449,7 @@ function timedOverlay(ms, title, sub, done, color = 'var(--acc)', audio = true) 
     <div class="ring" id="oRing">${ringSVG(1, color)}<div class="lbl"><div class="big" id="oT">${fmt(ms)}</div></div></div>
     <div class="row" style="width:100%;max-width:360px"><button class="btn grow" id="oPause">Pause</button><button class="btn ghost grow" id="oStop">Arrêter</button></div>`);
   Sound.go();
-  if (audio) LockAudio.countdown(ms / 1000, { title, artist: sub }, true);
+  if (audio) Alarm.countdown(ms / 1000, { title, artist: sub }, true);
   o.cd = Countdown(ms, { onTick: t => { $('#oT', o.el).textContent = fmt(Math.ceil(t / 1000) * 1000); setRing($('#oRing', o.el), t / ms); }, onEnd: () => { closeOverlay(true); done(); } });
   $('#oPause', o.el).onclick = pauseBtn(o);
   $('#oStop', o.el).onclick = () => closeOverlay();
@@ -477,15 +500,21 @@ function finishLive() {
 }
 
 /* ============ Bibliothèque d'exercices ============ */
-let exFilter = 'all', exOnlyAvail = true;
+let exFilter = 'all', exOnlyAvail = true, exType = 'all', exSearch = '';
+const isBody = e => e.eq.every(q => ['mat', 'step', 'bench'].includes(q));
 function viewExos(v) {
   $('#title').textContent = 'Exercices';
-  const list = EXERCISES.filter(e => (exFilter === 'all' || e.g === exFilter) && (!exOnlyAvail || available(e)));
-  v.innerHTML = `<div class="chips" style="margin-bottom:8px"><button class="chip ${exFilter === 'all' ? 'on' : ''}" data-g="all">Tous</button>${Object.entries(GROUPS).map(([k, n]) => `<button class="chip ${exFilter === k ? 'on' : ''}" data-g="${k}">${n}</button>`).join('')}</div>
+  const list = EXERCISES.filter(e => (exFilter === 'all' || e.g === exFilter) && (!exOnlyAvail || available(e)) && (exType === 'all' || (exType === 'body') === isBody(e)) && (!exSearch || e.n.toLowerCase().includes(exSearch.toLowerCase())));
+  const nBody = EXERCISES.filter(e => isBody(e) && !e.stretch).length, nW = EXERCISES.filter(e => !isBody(e)).length;
+  v.innerHTML = `<input id="exQ" type="search" placeholder="Rechercher un exercice…" value="${esc(exSearch)}" style="margin-bottom:8px">
+    <div class="seg"><button data-t="all" class="${exType === 'all' ? 'on' : ''}">Tous (${EXERCISES.length})</button><button data-t="body" class="${exType === 'body' ? 'on' : ''}">Sans poids (${nBody})</button><button data-t="weights" class="${exType === 'weights' ? 'on' : ''}">Poids / machines (${nW})</button></div>
+    <div class="chips" style="margin-bottom:8px"><button class="chip ${exFilter === 'all' ? 'on' : ''}" data-g="all">Tous</button>${Object.entries(GROUPS).map(([k, n]) => `<button class="chip ${exFilter === k ? 'on' : ''}" data-g="${k}">${n}</button>`).join('')}</div>
     <label class="check" style="border:0"><input type="checkbox" id="onlyAv" ${exOnlyAvail ? 'checked' : ''}> Seulement le matériel disponible</label>
     <div>${list.map(e => `<button class="ex" data-ex="${e.id}"><div class="thumb" data-fig="${e.id}"></div><div class="grow"><h3>${esc(e.n)}</h3><div class="small muted">${esc(e.m)}</div><div>${e.eq.map(q => `<span class="tag">${EQUIPMENT.find(x => x.id === q).i}</span>`).join('')}<span class="tag">${LEVELS[e.lvl]}</span></div></div></button>`).join('') || '<p class="empty">Aucun exercice</p>'}</div>`;
   mountThumbs(v);
   $$('[data-g]', v).forEach(b => b.onclick = () => { exFilter = b.dataset.g; viewExos(v); });
+  $$('[data-t]', v).forEach(b => b.onclick = () => { exType = b.dataset.t; viewExos(v); });
+  $('#exQ').oninput = e => { exSearch = e.target.value; const pos = e.target.selectionStart; viewExos(v); const q = $('#exQ'); q.focus(); q.setSelectionRange(pos, pos); };
   $('#onlyAv').onchange = e => { exOnlyAvail = e.target.checked; viewExos(v); };
   $$('.ex', v).forEach(b => b.onclick = () => exerciseSheet(b.dataset.ex));
 }
@@ -509,19 +538,17 @@ function viewProfil(v) {
       <button class="btn primary block" id="gen" style="margin-top:16px">⚡ ${S.program ? 'Régénérer' : 'Générer'} mon programme</button>
       <p class="small muted" style="margin-bottom:0">${p.days.length > 6 ? 'Max 6 séances : garde au moins 1 jour de repos.' : 'Conseil : garde le même programme 4 à 6 semaines en augmentant les charges, puis régénère.'}</p>
     </div>
-    <div class="card"><h3>Matériel disponible</h3><p class="small muted" style="margin:4px 0">Décoche ce qui est cassé ou occupé, puis régénère.</p>
+    <div class="card"><h3>Matériel disponible</h3>
+      <div class="row" style="margin:6px 0 4px"><button class="btn grow sm" id="eqBody">🏠 Sans matériel</button><button class="btn grow sm" id="eqAll">🏋️ Salle complète</button></div>
+      <p class="small muted" style="margin:4px 0">« Sans matériel » = poids du corps + tapis (idéal à la maison). Sinon décoche ce qui est cassé ou occupé, puis régénère.</p>
       ${EQUIPMENT.map(e => `<label class="check" style="color:var(--txt);margin:0"><input type="checkbox" data-eq="${e.id}" ${S.equip[e.id] ? 'checked' : ''}> ${e.i} ${esc(e.n)}</label>`).join('')}
     </div>
     <div class="card"><h3>Réglages</h3>
-      <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="snd" ${S.settings.sound ? 'checked' : ''}> 🔊 Bips sonores</label>
-      <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="vib" ${S.settings.vibrate ? 'checked' : ''}> 📳 Vibrations (Android)</label>
-      <label class="check" style="color:var(--txt);margin:0;border:0"><input type="checkbox" id="lck" ${S.settings.lockAudio ? 'checked' : ''}> 🔒 Bips écran verrouillé + minuteur sur l'écran de verrouillage</label>
-      <p class="small muted" style="margin:2px 0 10px">Le minuteur est joué comme une piste audio : il continue téléphone verrouillé et s'affiche dans le lecteur de l'écran de verrouillage / Dynamic Island. ⚠️ Ça met en pause ta musique pendant les repos ; décoche si tu préfères garder ta musique.</p>
-      <button class="btn block" id="testLock">🔔 Tester : bip dans 10 s (verrouille le téléphone)</button>
-      <p class="small muted" id="lockDiag" style="margin:8px 0 0">Vibration : non disponible sur iPhone (Apple l'interdit aux sites). Seul le bip est possible. Vérifie que le volume média n'est pas à zéro.</p>
+      <label class="check" style="color:var(--txt);margin:0;border:0"><input type="checkbox" id="vib" ${S.settings.vibrate ? 'checked' : ''}> 📳 Vibration directe (Android uniquement)</label>
+      <p class="small muted" style="margin:2px 0 0">Aucun son : ta musique n'est jamais coupée.</p>
     </div>
     <div class="card"><h3>📳 Vibration (notification ntfy)</h3>
-      <p class="small muted" style="margin:4px 0 8px">L'iPhone interdit la vibration aux sites. Astuce : une notification fait vibrer même en silencieux. À chaque minuteur, le site programme gratuitement une notification via ntfy.sh (sans compte). Envoyé : un message générique (« Repos terminé ») + ton sujet secret ci-dessous. Il faut du réseau au lancement du minuteur.</p>
+      <p class="small muted" style="margin:4px 0 8px">L'iPhone interdit la vibration aux sites. Astuce : une notification fait vibrer même en silencieux, sans toucher à ta musique. À chaque minuteur, le site programme gratuitement une notification via ntfy.sh (sans compte). Envoyé : un message générique (« Repos terminé ») + ton sujet secret ci-dessous. Il faut du réseau au lancement du minuteur.</p>
       <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="ntf" ${S.settings.ntfy.on ? 'checked' : ''}> Activer les notifications de fin de minuteur</label>
       <div id="ntfBox" ${S.settings.ntfy.on ? '' : 'hidden'}>
         <ol class="small" style="padding-left:18px;margin:10px 0">
@@ -555,9 +582,10 @@ function viewProfil(v) {
   $$('[data-dur]', v).forEach(b => b.onclick = () => { p.duration = +b.dataset.dur; rerender(); });
   $$('[data-day]', v).forEach(b => b.onclick = () => { const d = +b.dataset.day; p.days = p.days.includes(d) ? p.days.filter(x => x !== d) : [...p.days, d].sort(); rerender(); });
   $$('[data-focus]', v).forEach(b => b.onclick = () => { const f = b.dataset.focus; p.focus = p.focus.includes(f) ? p.focus.filter(x => x !== f) : [...p.focus, f]; rerender(); });
+  $('#eqBody').onclick = () => { EQUIPMENT.forEach(e => S.equip[e.id] = e.id === 'mat'); toast('Sans matériel : poids du corps + tapis'); rerender(); };
+  $('#eqAll').onclick = () => { EQUIPMENT.forEach(e => S.equip[e.id] = true); toast('Salle complète'); rerender(); };
   $$('[data-eq]', v).forEach(c => c.onchange = () => { S.equip[c.dataset.eq] = c.checked; store(); });
   $$('[data-del]', v).forEach(b => b.onclick = () => { if (confirm('Supprimer cette séance de l\'historique ?')) { S.history.splice(+b.dataset.del, 1); rerender(); } });
-  $('#snd').onchange = e => { S.settings.sound = e.target.checked; store(); };
   $('#vib').onchange = e => { S.settings.vibrate = e.target.checked; store(); };
   $('#ntf').onchange = e => {
     const n = S.settings.ntfy; n.on = e.target.checked;
@@ -571,15 +599,6 @@ function viewProfil(v) {
       Ntfy.test().then(ok => { out.textContent = ok ? '✅ Programmée : verrouille ou quitte, elle arrive dans ~10 s (vérifie aussi dans l’appli ntfy).' : '❌ ' + Ntfy.status; });
     };
   }
-  $('#lck').onchange = e => { S.settings.lockAudio = e.target.checked; if (!e.target.checked) LockAudio.stop(); store(); };
-  $('#testLock').onclick = () => {
-    if (!S.settings.sound || !S.settings.lockAudio) { toast('Active les bips et l\'option écran verrouillé'); return; }
-    const out = $('#lockDiag');
-    out.textContent = 'Lancement…';
-    LockAudio.countdown(10, { title: '🔔 Test Ma Salle', artist: 'Bip dans 10 s' }).then(ok => {
-      out.textContent = (ok ? '✅ ' : '❌ ') + LockAudio.diag() + ' · version audio v' + LockAudio.version + (ok ? ' → verrouille maintenant le téléphone, ça bipe dans 10 s' : '');
-    });
-  };
   $('#gen').onclick = () => {
     if (p.days.length > 6) { toast('Choisis 6 jours maximum'); return; }
     if (S.program && !confirm('Remplacer le programme actuel ?')) return;

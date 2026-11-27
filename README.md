@@ -2,14 +2,13 @@
 
 Site 100 % statique (HTML/CSS/JS, aucun serveur, aucune base de données) pour :
 
-- **générer un programme** selon l'objectif, le niveau, les jours dispo, la durée et le matériel de la salle ;
+- **générer un programme** selon l'objectif, le niveau, les jours dispo, la durée et le matériel (salle complète ou « sans matériel » à la maison), avec variété d'un programme à l'autre et étirements en fin de séance ;
 - **planning de la semaine** (jours de séance / repos, séances faites cochées) ;
 - **mode séance** : schéma animé de chaque exercice, saisie charge × répétitions, repos automatique avec compte à rebours, minuteur pour le gainage et le cardio, finisher HIIT ;
-- **bibliothèque** de ~50 exercices avec schémas animés et consignes ;
+- **bibliothèque de 145 exercices** avec schémas animés et consignes : 63 au poids du corps (sans rien), 74 avec poids / poulies / machines, 8 étirements ;
 - **chrono** : minuteur (repos), intervalles (Tabata, 30/30…), chronomètre avec tours ;
-- bips + vibrations + écran qui reste allumé ;
-- **écran verrouillé** : les minuteurs sont joués comme une piste audio (silence + bips), donc ça bipe même téléphone verrouillé, et le temps restant s'affiche dans le lecteur de l'écran de verrouillage / Dynamic Island (option dans Profil, met la musique en pause pendant les repos) ;
-- **vibration en silencieux (iPhone)** : un site ne peut pas faire vibrer, donc option dans Profil qui programme une notification via [ntfy.sh](https://ntfy.sh) (gratuit, sans compte, appli ntfy à installer) ; elle est annulée si tu passes le repos ;
+- aucun son (ta musique n'est jamais coupée) ; écran qui reste allumé pendant les minuteurs ;
+- **alerte en fin de minuteur (iPhone)** : un site ne peut ni faire vibrer ni sonner téléphone verrouillé sans couper la musique, donc option dans Profil qui programme une notification via [ntfy.sh](https://ntfy.sh) (gratuit, sans compte, appli ntfy à installer) ; elle est annulée si tu passes le repos ;
 - fonctionne **hors-ligne** une fois ouvert une première fois (pratique au sous-sol) et s'installe comme une appli.
 
 Les données (programme, historique, charges) restent dans le téléphone (localStorage). Bouton Exporter/Importer dans Profil pour les sauvegarder.

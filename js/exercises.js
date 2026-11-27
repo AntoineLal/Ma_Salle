@@ -22,7 +22,7 @@ const EQUIPMENT = [
 const GROUPS = {
   pecs: 'Pectoraux', dos: 'Dos', epaules: 'Épaules', biceps: 'Biceps', triceps: 'Triceps',
   quadri: 'Quadriceps', ischios: 'Ischios', fessiers: 'Fessiers', mollets: 'Mollets',
-  abdos: 'Abdos / gainage', lombaires: 'Lombaires', cardio: 'Cardio',
+  abdos: 'Abdos / gainage', lombaires: 'Lombaires', cardio: 'Cardio', etirements: 'Étirements',
 };
 
 /* ---------- accessoires réutilisables ---------- */
