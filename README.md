@@ -12,6 +12,14 @@ Site 100 % statique (HTML/CSS/JS, aucun serveur, aucune base de données) pour :
 
 Les données (programme, historique, charges) restent dans le téléphone (localStorage). Bouton Exporter/Importer dans Profil pour les sauvegarder.
 
+## Ouvrir le site (gratuit, sans compte ni carte)
+
+👉 https://raw.githack.com/AntoineLal/Ma_Salle/main/index.html
+
+(raw.githack sert directement les fichiers de ce dépôt GitHub. Au premier accès, une page d'avertissement s'affiche : appuyer sur « Open the page ». Chaque `git push` est en ligne en quelques minutes.)
+
+Optionnel, adresse plus propre : GitHub Pages → https://antoinelal.github.io/Ma_Salle/ (à activer une fois, voir plus bas).
+
 ## Tester en local
 
 ```powershell
@@ -21,20 +29,11 @@ puis ouvrir http://localhost:8765
 
 ## Héberger gratuitement : GitHub Pages
 
-1. Créer un dépôt **public** sur https://github.com/new (ex. `ma-salle`), sans README.
-2. Dans ce dossier :
-   ```powershell
-   git init
-   git add .
-   git commit -m "Site coach salle"
-   git branch -M main
-   git remote add origin https://github.com/<ton-pseudo>/ma-salle.git
-   git push -u origin main
-   ```
-3. Sur GitHub : **Settings → Pages → Source : Deploy from a branch → main / (root) → Save**.
-4. Après ~1 min, le site est sur `https://<ton-pseudo>.github.io/ma-salle/`.
+Le code est déjà sur https://github.com/AntoineLal/Ma_Salle.
 
-Alternative sans Git : https://app.netlify.com/drop (glisser-déposer le dossier, compte gratuit).
+1. Sur GitHub : **Settings → Pages → Source : Deploy from a branch → main / (root) → Save**.
+2. Après ~1 min, le site est sur https://antoinelal.github.io/Ma_Salle/
+
 
 ## Installer sur le téléphone
 
