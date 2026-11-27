@@ -7,7 +7,7 @@ const DEFAULT = {
   history: [],
   last: {},
   live: null,
-  settings: { sound: true, vibrate: true, lockAudio: true, iv: { work: 30, rest: 30, rounds: 8 } },
+  settings: { sound: true, vibrate: true, lockAudio: true, ntfy: { on: false, topic: '' }, iv: { work: 30, rest: 30, rounds: 8 } },
 };
 let S;
 try { S = Object.assign(structuredClone(DEFAULT), JSON.parse(localStorage.getItem(KEY) || '{}')); }
@@ -373,19 +373,19 @@ function viewLive(v) {
   if ($('#holdBtn')) $('#holdBtn').onclick = () => {
     const t = it.time;
     // une seule piste pour tout l'enchaînement (gainage → changement de côté → gainage → repos)
-    LockAudio.phases(withRest(ex.sides ? [{ dur: t, go: true }, { dur: 10, go: true }, { dur: t, go: true }] : [{ dur: t, go: true }]), { title: '💪 ' + ex.n, artist: 'Gainage puis repos' });
+    LockAudio.phases(withRest(ex.sides ? [{ dur: t, go: true }, { dur: 10, go: true }, { dur: t, go: true }] : [{ dur: t, go: true }]), { title: '💪 ' + ex.n, artist: 'Gainage puis repos', notif: 'Gainage et repos terminés : à toi de jouer 💪' });
     const runSide = (label, then) => timedOverlay(t * 1000, label, 'Tiens bon ! 💪', then, 'var(--acc)', false);
     if (ex.sides) runSide('Côté 1', () => timedOverlay(10000, 'Change de côté', 'Prépare-toi', () => runSide('Côté 2', () => logSet({ time: t }, false)), 'var(--info)', false));
     else runSide(ex.n, () => logSet({ time: t }, false));
   };
   if ($('#cardioBtn')) $('#cardioBtn').onclick = () => {
-    LockAudio.phases(withRest([{ dur: it.min * 60, go: true }]), { title: '🏃 ' + ex.n, artist: it.min + ' min' });
+    LockAudio.phases(withRest([{ dur: it.min * 60, go: true }]), { title: '🏃 ' + ex.n, artist: it.min + ' min', notif: 'Cardio terminé 🏃' });
     timedOverlay(it.min * 60000, ex.n, 'Garde le rythme', () => logSet({ min: it.min }, false), 'var(--acc)', false);
   };
   if ($('#hiitBtn')) $('#hiitBtn').onclick = () => {
     const ph = [{ dur: 5 }];
     for (let r = 1; r <= it.rounds; r++) { ph.push({ dur: it.work, go: true }); if (r < it.rounds && it.rest) ph.push({ dur: it.rest, go: true }); }
-    LockAudio.phases(withRest(ph), { title: '🔥 ' + ex.n, artist: `${it.rounds} × ${it.work}s / ${it.rest}s` });
+    LockAudio.phases(withRest(ph), { title: '🔥 ' + ex.n, artist: `${it.rounds} × ${it.work}s / ${it.rest}s`, notif: 'Intervalles terminés 🔥' });
     hiitOverlay(it, ex, () => logSet({ rounds: it.rounds }, false));
   };
 }
@@ -412,7 +412,7 @@ function restOverlay(sec, nextTxt, done, audio = true) {
     <div class="next">${esc(nextTxt)}</div>
     <div class="small muted" style="margin-top:18px">🔒 Tu peux verrouiller le téléphone : ça bipera à la fin.</div>`);
   let total = sec * 1000;
-  const meta = { title: '😮‍💨 Repos', artist: nextTxt };
+  const meta = { title: '😮‍💨 Repos', artist: nextTxt, notif: 'Repos terminé : à toi de jouer 💪' };
   if (audio) LockAudio.countdown(sec, meta);
   o.cd = Countdown(total, { onTick: ms => { $('#oT', o.el).textContent = fmt(Math.ceil(ms / 1000) * 1000); setRing($('#oRing', o.el), ms / total); }, onEnd: () => { closeOverlay(true); done(); } });
   const adjust = d => { o.cd.add(d); total = Math.max(total, o.cd.left); LockAudio.countdown(o.cd.left / 1000, meta); };
@@ -520,6 +520,22 @@ function viewProfil(v) {
       <button class="btn block" id="testLock">🔔 Tester : bip dans 10 s (verrouille le téléphone)</button>
       <p class="small muted" id="lockDiag" style="margin:8px 0 0">Vibration : non disponible sur iPhone (Apple l'interdit aux sites). Seul le bip est possible. Vérifie que le volume média n'est pas à zéro.</p>
     </div>
+    <div class="card"><h3>📳 Vibration (notification ntfy)</h3>
+      <p class="small muted" style="margin:4px 0 8px">L'iPhone interdit la vibration aux sites. Astuce : une notification fait vibrer même en silencieux. À chaque minuteur, le site programme gratuitement une notification via ntfy.sh (sans compte). Envoyé : un message générique (« Repos terminé ») + ton sujet secret ci-dessous. Il faut du réseau au lancement du minuteur.</p>
+      <label class="check" style="color:var(--txt);margin:0"><input type="checkbox" id="ntf" ${S.settings.ntfy.on ? 'checked' : ''}> Activer les notifications de fin de minuteur</label>
+      <div id="ntfBox" ${S.settings.ntfy.on ? '' : 'hidden'}>
+        <ol class="small" style="padding-left:18px;margin:10px 0">
+          <li>Installe l'appli gratuite <b>ntfy</b> (App Store).</li>
+          <li>Dans ntfy : <b>+</b> → colle le sujet ci-dessous → laisse le serveur par défaut (ntfy.sh) → <b>Subscribe</b>. Accepte les notifications.</li>
+          <li>Reviens ici et appuie sur Tester.</li>
+        </ol>
+        <label>Ton sujet secret (ne le partage pas)</label>
+        <input id="ntfTopic" readonly value="${esc(S.settings.ntfy.topic)}" onclick="this.select()">
+        <div class="row" style="margin-top:8px"><button class="btn grow sm" id="ntfCopy">Copier</button><a class="btn grow sm" id="ntfOpen" href="ntfy://ntfy.sh/${esc(S.settings.ntfy.topic)}">Ouvrir dans ntfy</a></div>
+        <button class="btn block" id="ntfTest" style="margin-top:10px">🔔 Tester : notification dans 10 s</button>
+        <p class="small muted" id="ntfDiag" style="margin:8px 0 0">Pour une vibration en silencieux : Réglages iPhone → Sons et vibrations → « Vibreur en mode silencieux » activé, et notifications de ntfy autorisées.</p>
+      </div>
+    </div>
     <div class="card"><h3>📲 Installer comme une appli</h3>
       <p class="small" style="margin:6px 0 0"><b>iPhone</b> : ouvre le site dans <b>Safari</b> → bouton Partager <b>⎋</b> → <b>« Sur l'écran d'accueil »</b> → Ajouter. L'appli s'ouvre en plein écran, avec son icône, et marche sans réseau.</p>
       <p class="small" style="margin:6px 0 0"><b>Android</b> : Chrome → menu ⋮ → « Installer l'application ».</p>
@@ -543,6 +559,18 @@ function viewProfil(v) {
   $$('[data-del]', v).forEach(b => b.onclick = () => { if (confirm('Supprimer cette séance de l\'historique ?')) { S.history.splice(+b.dataset.del, 1); rerender(); } });
   $('#snd').onchange = e => { S.settings.sound = e.target.checked; store(); };
   $('#vib').onchange = e => { S.settings.vibrate = e.target.checked; store(); };
+  $('#ntf').onchange = e => {
+    const n = S.settings.ntfy; n.on = e.target.checked;
+    if (n.on && !n.topic) n.topic = Ntfy.newTopic();
+    store(); viewProfil(v);
+  };
+  if ($('#ntfCopy')) {
+    $('#ntfCopy').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(S.settings.ntfy.topic).then(() => toast('Sujet copié'), () => { $('#ntfTopic').select(); toast('Sélectionné : copie-le à la main'); }); };
+    $('#ntfTest').onclick = () => {
+      const out = $('#ntfDiag'); out.textContent = 'Envoi…';
+      Ntfy.test().then(ok => { out.textContent = ok ? '✅ Programmée : verrouille ou quitte, elle arrive dans ~10 s (vérifie aussi dans l’appli ntfy).' : '❌ ' + Ntfy.status; });
+    };
+  }
   $('#lck').onchange = e => { S.settings.lockAudio = e.target.checked; if (!e.target.checked) LockAudio.stop(); store(); };
   $('#testLock').onclick = () => {
     if (!S.settings.sound || !S.settings.lockAudio) { toast('Active les bips et l\'option écran verrouillé'); return; }

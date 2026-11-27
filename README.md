@@ -9,6 +9,7 @@ Site 100 % statique (HTML/CSS/JS, aucun serveur, aucune base de données) pour :
 - **chrono** : minuteur (repos), intervalles (Tabata, 30/30…), chronomètre avec tours ;
 - bips + vibrations + écran qui reste allumé ;
 - **écran verrouillé** : les minuteurs sont joués comme une piste audio (silence + bips), donc ça bipe même téléphone verrouillé, et le temps restant s'affiche dans le lecteur de l'écran de verrouillage / Dynamic Island (option dans Profil, met la musique en pause pendant les repos) ;
+- **vibration en silencieux (iPhone)** : un site ne peut pas faire vibrer, donc option dans Profil qui programme une notification via [ntfy.sh](https://ntfy.sh) (gratuit, sans compte, appli ntfy à installer) ; elle est annulée si tu passes le repos ;
 - fonctionne **hors-ligne** une fois ouvert une première fois (pratique au sous-sol) et s'installe comme une appli.
 
 Les données (programme, historique, charges) restent dans le téléphone (localStorage). Bouton Exporter/Importer dans Profil pour les sauvegarder.

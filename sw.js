@@ -1,5 +1,5 @@
 /* Service worker : met le site en cache pour qu'il marche sans réseau (sous-sol !) */
-const CACHE = 'coach-salle-v3';
+const CACHE = 'coach-salle-v4';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/figure.js', 'js/exercises.js', 'js/timer.js', 'js/app.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
@@ -9,7 +9,7 @@ self.addEventListener('activate', e => {
 });
 // Réseau d'abord (pour recevoir les mises à jour), cache si hors-ligne
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(fetch(e.request).then(r => {
     const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r;
   }).catch(() => caches.match(e.request, { ignoreSearch: true })));

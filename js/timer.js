@@ -27,12 +27,51 @@ const Sound = (() => {
    placés aux bons moments) de la durée exacte du minuteur. Bonus : l'écran de
    verrouillage / la Dynamic Island affichent le lecteur avec le titre, une barre
    de progression et le temps restant. */
+/* ---------- Notification (vibration même en silencieux) via ntfy.sh ----------
+   Au lancement d'un minuteur on demande à ntfy.sh d'envoyer une notification dans X secondes
+   (envoi différé, gratuit, sans compte). Elle arrive dans l'appli iPhone "ntfy" et fait vibrer le
+   téléphone comme n'importe quelle notification. Si le minuteur est annulé/passé, on la supprime.
+   Seul un message générique ("Repos terminé") et ton sujet secret sont envoyés. */
+const Ntfy = (() => {
+  const BASE = 'https://ntfy.sh';
+  let seq = null, endAt = 0, paused = null, msg = '', status = '';
+  const cfg = () => S.settings.ntfy;
+  const ready = () => cfg() && cfg().on && cfg().topic;
+  const rid = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+  function send(sec, text, title = 'Ma Salle') {
+    if (!ready()) { status = 'désactivé'; return Promise.resolve(false); }
+    if (sec < 10) { status = 'minuteur trop court (< 10 s)'; return Promise.resolve(false); }
+    const id = rid(), topic = cfg().topic;
+    seq = id; endAt = Date.now() + sec * 1000; msg = text;
+    // JSON en text/plain = requête "simple" : pas de pré-vérification CORS, ça marche depuis Safari
+    return fetch(BASE + '/', {
+      method: 'POST', keepalive: true,
+      body: JSON.stringify({ topic, sequence_id: id, delay: Math.round(sec) + 's', title, message: text, priority: 4, tags: ['muscle'] }),
+    }).then(r => { status = r.ok ? 'notification programmée' : 'ntfy a répondu ' + r.status; return r.ok; })
+      .catch(() => { status = 'pas de réseau : notification non programmée'; return false; });
+  }
+  function cancel() {
+    if (seq && Date.now() < endAt && cfg()) fetch(`${BASE}/${cfg().topic}/${seq}/delete`, { keepalive: true }).catch(() => { });
+    seq = null;
+  }
+  return {
+    start(sec, text) { cancel(); paused = null; return send(sec, text || 'Minuteur terminé 💪'); },
+    stop() { cancel(); paused = null; },
+    pause() { if (seq && Date.now() < endAt) { paused = { left: (endAt - Date.now()) / 1000, msg }; cancel(); } },
+    resume() { if (paused) { const p = paused; paused = null; send(p.left, p.msg); } },
+    test() { cancel(); return send(10, 'Test réussi : tu recevras ça à chaque fin de repos ✅'); },
+    get status() { return status; },
+    newTopic() { const a = new Uint8Array(10); crypto.getRandomValues(a); return 'ma-salle-' + [...a].map(b => b.toString(16).padStart(2, '0')).join(''); },
+  };
+})();
+
 const LockAudio = (() => {
   // WAV 16 bits mono 8 kHz : format "classique" que iOS lit sans problème
   // (la version précédente en 5 kHz / 8 bits était refusée par iOS).
   const RATE = 8000;
   let audio = null, url = null, lastErr = '', lastInfo = '';
-  const api = { active: false, version: 3 };
+  const api = { active: false, version: 4 };
 
   function wav(total, events) {
     const n = Math.ceil(total * RATE), bytes = n * 2;
@@ -74,7 +113,7 @@ const LockAudio = (() => {
   const setState = s => { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; } catch (e) { } };
 
   function play(total, events, meta) {
-    stop();
+    stopAudio();
     lastErr = ''; lastInfo = '';
     if (!S.settings.sound || !S.settings.lockAudio || total < 2) return Promise.resolve(false);
     const dur = total + 1.4;
@@ -100,21 +139,23 @@ const LockAudio = (() => {
       return true;
     }).catch(err => { api.active = false; lastErr = 'lecture refusée : ' + (err && err.name); return false; });
   }
-  function stop() {
+  function stop() { stopAudio(); Ntfy.stop(); }
+  function stopAudio() {
     api.active = false;
     if (audio) { audio.pause(); audio.removeAttribute('src'); try { audio.load(); } catch (e) { } }
     if (url) { URL.revokeObjectURL(url); url = null; }
     setState('none');
   }
-  api.countdown = (sec, meta, startGo = false) => play(sec, [...(startGo ? [goB(0)] : []), ...ticks(sec), ...endB(sec)], meta);
+  api.countdown = (sec, meta, startGo = false) => { Ntfy.start(sec, meta.notif); return play(sec, [...(startGo ? [goB(0)] : []), ...ticks(sec), ...endB(sec)], meta); };
   api.phases = (phases, meta) => {
     let t = 0; const ev = [];
     phases.forEach((p, i) => { if (p.go) ev.push(goB(t)); t += p.dur; if (i < phases.length - 1) ev.push(...ticks(t)); });
     ev.push(...ticks(t), ...endB(t));
+    Ntfy.start(t, meta.notif);
     return play(t, ev, meta);
   };
-  api.pause = () => { if (api.active && audio) { audio.pause(); setState('paused'); } };
-  api.resume = () => { if (api.active && audio) audio.play().then(() => setState('playing')).catch(() => { }); };
+  api.pause = () => { Ntfy.pause(); if (api.active && audio) { audio.pause(); setState('paused'); } };
+  api.resume = () => { Ntfy.resume(); if (api.active && audio) audio.play().then(() => setState('playing')).catch(() => { }); };
   api.stop = stop;
   api.diag = () => lastErr || lastInfo || 'rien lancé pour l\'instant';
   return api;
